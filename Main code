@@ -1,0 +1,185 @@
+#include "CytronMotorDriver.h"
+#include <Usb.h>
+#include <CP210x.h>
+unsigned long start_time;
+USB Usb;
+
+bool cpReady = false;
+
+class MyCP210x : public CP210xAsyncOper {
+public:
+
+  uint8_t OnInit(CP210x *dev) {
+
+    Serial.println("CP210x connected");
+
+    dev->IFCEnable();
+    dev->SetBaudRate(9600);
+    dev->SetDataBits(8);
+    dev->SetParity(CP210X_PARITY_NONE);
+    dev->SetStopBits(CP210X_STOP_BITS_1);
+    dev->SetFlowControl(CP210X_FLOW_CONTROL_OFF);
+
+    Serial.println("CP210x configured");
+
+    delay(100);
+
+    // Send switch-on command: 55 AA 01
+    uint8_t command[] = {0x55, 0xAA, 0x01};
+
+    dev->SndData(sizeof(command), command);
+
+    Serial.println("Start command sent");
+
+    cpReady = true;
+
+    return 0;
+  }
+};
+
+MyCP210x Async;
+CP210x CP(&Usb, &Async);
+
+CytronMD motor2(PWM_DIR, 6, 7);  // Channel 2
+
+
+String value = "";
+bool reading = false;
+bool turn;
+
+#define flow_meter A1
+#define SAMPLES 10
+
+void setup() {
+  
+ motor2.setSpeed(0);   // range -255 to 255, sign = direction
+
+  Serial.begin(9600);
+
+  while (!Serial);
+
+  Serial.println("Starting USB Host");
+
+  if (Usb.Init() == -1) {
+
+    Serial.println("USB Host failed");
+
+    while (1);
+  }
+
+  Serial.println("USB Host ready");
+
+    //A0 recieves the voltage 
+  pinMode(flow_meter, INPUT);
+    //start_time = millis();       // captured ONCE, at a known event
+}
+
+void loop() {
+
+  //unsigned long elapsed_time = millis() - start_time;
+
+  //if (elapsed_time < 20000){
+     //motor2.setSpeed(80);
+  //}
+  //else if (elapsed_time < 40000 && elapsed_time > 20000){
+     //motor2.setSpeed(120);
+  //}
+  //else if (elapsed_time < 60000 && elapsed_time > 40000){
+     //motor2.setSpeed(180);
+  //}
+  //else {
+     //motor2.setSpeed(220);
+  //}
+if (Serial.available()>0.1){
+  float flowrate_input = Serial.parseFloat();
+  if (flowrate_input < 21){
+  float motor_real_input = 0.3446*flowrate_input*flowrate_input+3.2201*flowrate_input+33.817;
+  motor2.setSpeed(motor_real_input);
+  Serial.print("Speed set to: ");
+  Serial.print(flowrate_input);
+  Serial.print("   Motor demand set to: ");
+  Serial.println(motor_real_input);
+  while (Serial.available() > 0) {   // clear out any leftover \r or \n
+    Serial.read();
+  }
+}}
+
+
+  Usb.Task();
+
+
+  if (!cpReady) {
+    return;
+  }
+
+
+  uint8_t buf[64];
+  uint16_t len = sizeof(buf);
+
+
+  if (CP.RcvData(&len, buf) == 0 && len > 0) {
+
+
+    for (uint16_t i = 0; i < len; i++) {
+
+      uint8_t c = buf[i];
+
+
+      // Start of measurement
+      if (c == 0x04) {
+
+        value = "";
+        reading = true;
+      }
+
+
+      // Measurement characters
+      else if (reading && c >= 32 && c <= 126) {
+
+        value += (char)c;
+        
+      }
+
+
+      // End of measurement
+      else if (reading && c == 0xAA) {
+        //true = manometers turn
+        if (turn == true){
+          turn = false;
+
+      if (value.length() > 0) {
+      value.remove(value.length() - 1);  // drop the last character
+    }
+
+        Serial.print("manometer val: ");
+        Serial.print(value);
+        
+
+        value = "";
+        reading = false;
+      }}
+    }
+  }
+
+    long total = 0;
+
+  for (int i = 0; i < SAMPLES; i++) {
+    total += analogRead(flow_meter); //total is 10 samples
+    delay(2); //small gap between samples so the av is meaningful
+  }
+
+  float flow_signal_av = total / (float)SAMPLES; //average of 10 readings
+  float volt_av = (flow_signal_av/1024)*5;
+  float curr_av = (volt_av/151);
+  float flow_rate = ((2500*curr_av)-9.85); //convert signal to flow rate
+
+
+if (turn == false){
+  Serial.print("   flow rate: ");
+  Serial.println(flow_rate);
+  turn = true;
+
+  delay(10);
+}
+
+}
